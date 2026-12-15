@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Merge several RSS/Atom feeds, keep only ALDI posts, newest first.
-Writes docs/index.html, docs/feed.xml and docs/items.json (history). Standard library only."""
-import html, json, re, sys
+Writes docs/index.html, docs/feed.xml, docs/items.json (history) and docs/img/ (saved images).
+Standard library only."""
+import hashlib, html, json, re, sys
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime, format_datetime
 from pathlib import Path
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "docs"
-KEYWORD = re.compile(r"\baldi\b", re.I)
+IMG = OUT / "img"
+UK = ZoneInfo("Europe/London")
+# matches Aldi, ALDI, Aldi's, #aldiuk, #aldifinds ... but not Aldington/Aldine
+KEYWORD = re.compile(r"\baldi(?!n)\w*", re.I)
 MAX_ITEMS = 300
 ATOM = "{http://www.w3.org/2005/Atom}"
 MEDIA = "{http://search.yahoo.com/mrss/}"
 CONTENT = "{http://purl.org/rss/1.0/modules/content/}"
-UA = "Mozilla/5.0 (compatible; aldi-feed/1.0)"
+UA = "Mozilla/5.0 (compatible; aldi-feed/1.1)"
 
 
 def load_feeds():
@@ -60,6 +65,8 @@ def text_of(el, tag):
 
 def parse_feed(name, xml_bytes):
     root = ET.fromstring(xml_bytes)
+    if name.lower() in ("", "auto"):  # use the page's own name from the feed
+        name = text_of(root, "channel/title") or text_of(root, f"{ATOM}title") or "Unknown source"
     items = []
     entries = root.findall(".//item") or root.findall(f".//{ATOM}entry")
     for e in entries:
@@ -99,9 +106,27 @@ def parse_feed(name, xml_bytes):
     return items
 
 
-def fetch(url):
+def fetch(url, with_type=False):
     with urlopen(Request(url, headers={"User-Agent": UA}), timeout=30) as r:
-        return r.read()
+        data = r.read()
+        return (data, r.headers.get("Content-Type", "")) if with_type else data
+
+
+def localize_image(it):
+    """Facebook image links expire after a few days, so save a copy in the repo."""
+    if it.get("local") or not it.get("image"):
+        return
+    try:
+        data, ctype = fetch(it["image"], with_type=True)
+        if len(data) > 4_000_000 or len(data) < 100:
+            return
+        ext = ".png" if "png" in ctype else ".webp" if "webp" in ctype else ".jpg"
+        name = hashlib.sha1(it["id"].encode()).hexdigest()[:16] + ext
+        IMG.mkdir(parents=True, exist_ok=True)
+        (IMG / name).write_bytes(data)
+        it["local"] = "img/" + name
+    except Exception as ex:
+        print(f"WARNING: could not save image for {it['id'][:30]}: {ex}", file=sys.stderr)
 
 
 def main():
@@ -126,6 +151,15 @@ def main():
             print(f"WARNING: {name}: {ex}", file=sys.stderr)
 
     items = sorted(history.values(), key=lambda i: i["date"], reverse=True)[:MAX_ITEMS]
+    for it in items:
+        localize_image(it)
+    # delete saved images that are no longer used
+    if IMG.exists():
+        keep = {Path(i["local"]).name for i in items if i.get("local")}
+        for f in IMG.iterdir():
+            if f.name not in keep:
+                f.unlink()
+
     history_file.write_text(json.dumps(items, indent=1, ensure_ascii=False), encoding="utf-8")
     write_rss(items)
     write_html(items, failures, len(feeds))
@@ -153,31 +187,48 @@ def write_html(items, failures, total):
     esc = html.escape
     cards = []
     for i in items:
-        d = datetime.fromisoformat(i["date"]).strftime("%a %d %b %Y, %H:%M")
-        img = f'<img loading="lazy" src="{esc(i["image"])}" alt="">' if i["image"] else ""
-        text = esc(i["text"][:400]).replace("\n", "<br>")
-        link = f'<a href="{esc(i["link"])}" target="_blank" rel="noopener">View original post</a>' if i["link"] else ""
-        cards.append(f'<article>{img}<div><div class="meta">{esc(d)} · {esc(i["source"])}</div>'
-                     f'<h2>{esc(i["title"])}</h2><p>{text}</p>{link}</div></article>')
-    updated = datetime.now(timezone.utc).strftime("%d %b %Y %H:%M UTC")
+        d = datetime.fromisoformat(i["date"]).astimezone(UK).strftime("%a %d %b %Y, %H:%M")
+        src = i.get("local") or i.get("image") or ""
+        img = (f'<button class="thumb" type="button" data-full="{esc(src)}" aria-label="View image larger">'
+               f'<img loading="lazy" src="{esc(src)}" alt=""></button>') if src else ""
+        body = ""
+        if i["text"].strip() and i["text"].strip() != i["title"].strip():
+            body = "<p>" + esc(i["text"][:400]).replace("\n", "<br>") + "</p>"
+        link = (f'<a href="{esc(i["link"])}" target="_blank" rel="noopener">View original post</a>'
+                if i["link"] else "")
+        cards.append(
+            f'<article>{img}<div class="body"><div class="meta"><span class="src">{esc(i["source"])}</span>'
+            f' · {esc(d)}</div><h2>{esc(i["title"])}</h2>{body}{link}</div></article>')
+    updated = datetime.now(UK).strftime("%d %b %Y %H:%M")
     warn = f'<p class="warn">{failures} of {total} sources could not be read on the last run.</p>' if failures else ""
     page = f"""<!doctype html><html lang="en-GB"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ALDI UK new items</title>
 <link rel="alternate" type="application/rss+xml" href="feed.xml">
 <style>
-:root{{--bg:#f5f6f8;--card:#fff;--text:#1a1d21;--muted:#666;--accent:#00005f}}
-@media(prefers-color-scheme:dark){{:root{{--bg:#14161a;--card:#1e2126;--text:#eceef1;--muted:#9aa0a8;--accent:#8fb4ff}}}}
+:root{{--bg:#f5f6f8;--card:#fff;--text:#1a1d21;--muted:#666;--accent:#00005f;--chip:#e6e9f5}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#14161a;--card:#1e2126;--text:#eceef1;--muted:#9aa0a8;--accent:#8fb4ff;--chip:#2b3350}}}}
 body{{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}}
-main{{max-width:760px;margin:0 auto;padding:16px}}
+main{{max-width:860px;margin:0 auto;padding:16px}}
 header p,.meta{{color:var(--muted);font-size:.85rem}}
-article{{display:flex;gap:14px;background:var(--card);border-radius:10px;padding:14px;margin:12px 0}}
-article img{{width:120px;height:120px;object-fit:cover;border-radius:8px;flex:none}}
-h2{{font-size:1.05rem;margin:4px 0}} a{{color:var(--accent)}} .warn{{color:#c0392b}}
-@media(max-width:520px){{article{{flex-direction:column}}article img{{width:100%;height:auto;max-height:240px}}}}
+article{{display:flex;gap:16px;background:var(--card);border-radius:10px;padding:14px;margin:12px 0}}
+.thumb{{flex:none;width:220px;height:220px;padding:0;border:0;border-radius:8px;overflow:hidden;cursor:zoom-in;background:#0002}}
+.thumb img{{width:100%;height:100%;object-fit:cover;display:block}}
+.src{{display:inline-block;background:var(--chip);color:var(--accent);font-weight:600;padding:1px 8px;border-radius:99px}}
+h2{{font-size:1.1rem;margin:6px 0}} a{{color:var(--accent)}} .warn{{color:#c0392b}}
+#lb{{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out;padding:12px}}
+#lb.open{{display:flex}} #lb img{{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}}
+@media(max-width:560px){{article{{flex-direction:column}}.thumb{{width:100%;height:auto;max-height:340px}}.thumb img{{height:auto}}}}
 </style></head><body><main>
 <header><h1>ALDI UK new items</h1><p>Updated {updated} · <a href="feed.xml">RSS feed</a></p>{warn}</header>
 {"".join(cards) or "<p>No ALDI posts yet.</p>"}
-</main></body></html>"""
+</main>
+<div id="lb" role="dialog" aria-label="Image viewer"><img alt=""></div>
+<script>
+const lb=document.getElementById('lb'),big=lb.querySelector('img');
+document.addEventListener('click',e=>{{const t=e.target.closest('.thumb');
+if(t){{big.src=t.dataset.full;lb.classList.add('open');}}else if(lb.classList.contains('open')){{lb.classList.remove('open');big.removeAttribute('src');}}}});
+document.addEventListener('keydown',e=>{{if(e.key==='Escape'){{lb.classList.remove('open');big.removeAttribute('src');}}}});
+</script></body></html>"""
     (OUT / "index.html").write_text(page, encoding="utf-8")
 
 
