@@ -1,6 +1,8 @@
 # One feed per line:  Name | RSS feed URL
+# Use "auto" as the name to show the Facebook page's own name, or type your own label.
 # Lines starting with # are ignored.
-Source 1 | https://rss.app/feeds/QzGJVMw6vBBN4PvV.xml
-Source 2 | https://rss.app/feeds/nvWzCTaYeVvbHvtb.xml
-Source 3 | https://rss.app/feeds/b30MJTPygBVIaXXS.xml
-Source 4 | https://rss.app/feeds/TcRJ4gsJZ1mNM5Mb.xml
+auto | https://rss.app/feeds/QzGJVMw6vBBN4PvV.xml
+auto | https://rss.app/feeds/nvWzCTaYeVvbHvtb.xml
+auto | https://rss.app/feeds/b30MJTPygBVIaXXS.xml
+auto | https://rss.app/feeds/TcRJ4gsJZ1mNM5Mb.xml
+ 
