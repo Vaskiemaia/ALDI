@@ -155,7 +155,9 @@ def main():
                 if it["source"] == f"Source {idx}":
                     it["source"] = real
             newest = max((i["date"] for i in found), default="")
-            stats.append({"name": real, "read": len(found), "aldi": len(matched), "newest": newest, "ok": True})
+            oldest = min((i["date"] for i in found), default="")
+            stats.append({"name": real, "read": len(found), "aldi": len(matched), "newest": newest,
+                          "oldest": oldest, "ok": True})
         except Exception as ex:  # one broken feed must not stop the rest
             failures += 1
             stats.append({"name": name, "read": 0, "aldi": 0, "newest": "", "ok": False, "error": str(ex)[:120]})
@@ -194,28 +196,40 @@ def write_rss(items):
     (OUT / "feed.xml").write_text("\n".join(parts), encoding="utf-8")
 
 
+VIDEO_LINK = re.compile(r"/reels?/|/videos?/|/watch|video\.php|fb\.watch", re.I)
+
+
 def write_html(items, failures, total, stats=()):
     esc = html.escape
     cards = []
     for i in items:
         d = datetime.fromisoformat(i["date"]).astimezone(UK).strftime("%a %d %b %Y, %H:%M")
         src = i.get("local") or i.get("image") or ""
-        img = (f'<button class="thumb" type="button" data-full="{esc(src)}" aria-label="View image larger">'
-               f'<img loading="lazy" src="{esc(src)}" alt=""></button>') if src else ""
+        is_video = bool(VIDEO_LINK.search(i["link"] or ""))
+        vchip = ' <span class="vid">▶ Video</span>' if is_video else ""
+        if src and is_video:  # videos can't play here, so the thumbnail opens the post on Facebook
+            img = (f'<a class="thumb" href="{esc(i["link"])}" target="_blank" rel="noopener" '
+                   f'aria-label="Watch video on Facebook"><img loading="lazy" src="{esc(src)}" alt="">'
+                   f'<span class="play">▶ Video</span></a>')
+        elif src:
+            img = (f'<button class="thumb" type="button" data-full="{esc(src)}" aria-label="View image larger">'
+                   f'<img loading="lazy" src="{esc(src)}" alt=""></button>')
+        else:
+            img = ""
         body = ""
         if i["text"].strip() and i["text"].strip() != i["title"].strip():
             body = "<p>" + esc(i["text"][:400]).replace("\n", "<br>") + "</p>"
         link = (f'<a href="{esc(i["link"])}" target="_blank" rel="noopener">View original post</a>'
                 if i["link"] else "")
         cards.append(
-            f'<article>{img}<div class="body"><div class="meta"><span class="src">{esc(i["source"])}</span>'
+            f'<article>{img}<div class="body"><div class="meta"><span class="src">{esc(i["source"])}</span>{vchip}'
             f' · {esc(d)}</div><h2>{esc(i["title"])}</h2>{body}{link}</div></article>')
     rows = []
     for st in stats:
         if st["ok"]:
-            nd = datetime.fromisoformat(st["newest"]).astimezone(UK).strftime("%d %b %H:%M") if st["newest"] else "n/a"
-            rows.append(f'<li><b>{esc(st["name"])}</b>: read {st["read"]} recent posts, {st["aldi"]} mention ALDI '
-                        f'(newest post {nd})</li>')
+            fmt = lambda v: datetime.fromisoformat(v).astimezone(UK).strftime("%d %b %H:%M") if v else "n/a"
+            rows.append(f'<li><b>{esc(st["name"])}</b>: the feed only holds {st["read"]} posts, from '
+                        f'{fmt(st.get("oldest"))} to {fmt(st["newest"])}; {st["aldi"]} of them mention ALDI</li>')
         else:
             rows.append(f'<li><b>{esc(st["name"])}</b>: could not be read ({esc(st.get("error", ""))})</li>')
     status = ('<details><summary>Source status</summary><ul>' + "".join(rows) + '</ul></details>') if rows else ""
@@ -232,7 +246,9 @@ main{{max-width:860px;margin:0 auto;padding:16px}}
 header p,.meta{{color:var(--muted);font-size:.85rem}}
 article{{display:flex;gap:16px;background:var(--card);border-radius:10px;padding:14px;margin:12px 0}}
 .thumb{{flex:none;width:220px;height:220px;padding:0;border:0;border-radius:8px;overflow:hidden;cursor:zoom-in;background:#0002}}
-.thumb img{{width:100%;height:100%;object-fit:cover;display:block}}
+.thumb{{position:relative;display:block}}.thumb img{{width:100%;height:100%;object-fit:cover;display:block}}
+.play,.vid{{background:rgba(0,0,0,.75);color:#fff;font-size:.78rem;font-weight:600;padding:1px 9px;border-radius:99px}}
+.play{{position:absolute;left:8px;bottom:8px}}.vid{{display:inline-block;margin-left:4px}}
 .src{{display:inline-block;background:var(--chip);color:var(--accent);font-weight:600;padding:1px 8px;border-radius:99px}}
 details{{margin:24px 0;color:var(--muted);font-size:.9rem}}summary{{cursor:pointer}}h2{{font-size:1.1rem;margin:6px 0}} a{{color:var(--accent)}} .warn{{color:#c0392b}}
 #lb{{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out;padding:12px}}
@@ -246,7 +262,7 @@ details{{margin:24px 0;color:var(--muted);font-size:.9rem}}summary{{cursor:point
 <div id="lb" role="dialog" aria-label="Image viewer"><img alt=""></div>
 <script>
 const lb=document.getElementById('lb'),big=lb.querySelector('img');
-document.addEventListener('click',e=>{{const t=e.target.closest('.thumb');
+document.addEventListener('click',e=>{{const t=e.target.closest('button.thumb');
 if(t){{big.src=t.dataset.full;lb.classList.add('open');}}else if(lb.classList.contains('open')){{lb.classList.remove('open');big.removeAttribute('src');}}}});
 document.addEventListener('keydown',e=>{{if(e.key==='Escape'){{lb.classList.remove('open');big.removeAttribute('src');}}}});
 </script></body></html>"""
