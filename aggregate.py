@@ -65,7 +65,7 @@ def text_of(el, tag):
 
 def parse_feed(name, xml_bytes):
     root = ET.fromstring(xml_bytes)
-    if name.lower() in ("", "auto"):  # use the page's own name from the feed
+    if name.lower() in ("", "auto") or re.fullmatch(r"source \d+", name, re.I):  # use the page's own name
         name = text_of(root, "channel/title") or text_of(root, f"{ATOM}title") or "Unknown source"
     items = []
     entries = root.findall(".//item") or root.findall(f".//{ATOM}entry")
@@ -103,7 +103,7 @@ def parse_feed(name, xml_bytes):
             "text": body[:1500], "image": image,
             "date": (date or datetime.now(timezone.utc)).isoformat(),
         })
-    return items
+    return name, items
 
 
 def fetch(url, with_type=False):
@@ -141,13 +141,24 @@ def main():
     if not feeds:
         print("No feeds configured in feeds.txt yet.")
     failures = 0
-    for name, url in feeds:
+    stats = []
+    for idx, (name, url) in enumerate(feeds, 1):
         try:
-            for it in parse_feed(name, fetch(url)):
-                if KEYWORD.search(it["title"] + " " + it["text"]) and it["id"] not in history:
+            real, found = parse_feed(name, fetch(url))
+            matched = [it for it in found if KEYWORD.search(it["title"] + " " + it["text"])]
+            for it in matched:
+                if it["id"] in history:
+                    history[it["id"]]["source"] = real
+                else:
                     history[it["id"]] = it
+            for it in history.values():  # fix old "Source N" labels saved by earlier versions
+                if it["source"] == f"Source {idx}":
+                    it["source"] = real
+            newest = max((i["date"] for i in found), default="")
+            stats.append({"name": real, "read": len(found), "aldi": len(matched), "newest": newest, "ok": True})
         except Exception as ex:  # one broken feed must not stop the rest
             failures += 1
+            stats.append({"name": name, "read": 0, "aldi": 0, "newest": "", "ok": False, "error": str(ex)[:120]})
             print(f"WARNING: {name}: {ex}", file=sys.stderr)
 
     items = sorted(history.values(), key=lambda i: i["date"], reverse=True)[:MAX_ITEMS]
@@ -162,7 +173,7 @@ def main():
 
     history_file.write_text(json.dumps(items, indent=1, ensure_ascii=False), encoding="utf-8")
     write_rss(items)
-    write_html(items, failures, len(feeds))
+    write_html(items, failures, len(feeds), stats)
     print(f"{len(items)} ALDI items, {failures}/{len(feeds)} feeds failed")
 
 
@@ -183,7 +194,7 @@ def write_rss(items):
     (OUT / "feed.xml").write_text("\n".join(parts), encoding="utf-8")
 
 
-def write_html(items, failures, total):
+def write_html(items, failures, total, stats=()):
     esc = html.escape
     cards = []
     for i in items:
@@ -199,6 +210,15 @@ def write_html(items, failures, total):
         cards.append(
             f'<article>{img}<div class="body"><div class="meta"><span class="src">{esc(i["source"])}</span>'
             f' · {esc(d)}</div><h2>{esc(i["title"])}</h2>{body}{link}</div></article>')
+    rows = []
+    for st in stats:
+        if st["ok"]:
+            nd = datetime.fromisoformat(st["newest"]).astimezone(UK).strftime("%d %b %H:%M") if st["newest"] else "n/a"
+            rows.append(f'<li><b>{esc(st["name"])}</b>: read {st["read"]} recent posts, {st["aldi"]} mention ALDI '
+                        f'(newest post {nd})</li>')
+        else:
+            rows.append(f'<li><b>{esc(st["name"])}</b>: could not be read ({esc(st.get("error", ""))})</li>')
+    status = ('<details><summary>Source status</summary><ul>' + "".join(rows) + '</ul></details>') if rows else ""
     updated = datetime.now(UK).strftime("%d %b %Y %H:%M")
     warn = f'<p class="warn">{failures} of {total} sources could not be read on the last run.</p>' if failures else ""
     page = f"""<!doctype html><html lang="en-GB"><head><meta charset="utf-8">
@@ -214,13 +234,14 @@ article{{display:flex;gap:16px;background:var(--card);border-radius:10px;padding
 .thumb{{flex:none;width:220px;height:220px;padding:0;border:0;border-radius:8px;overflow:hidden;cursor:zoom-in;background:#0002}}
 .thumb img{{width:100%;height:100%;object-fit:cover;display:block}}
 .src{{display:inline-block;background:var(--chip);color:var(--accent);font-weight:600;padding:1px 8px;border-radius:99px}}
-h2{{font-size:1.1rem;margin:6px 0}} a{{color:var(--accent)}} .warn{{color:#c0392b}}
+details{{margin:24px 0;color:var(--muted);font-size:.9rem}}summary{{cursor:pointer}}h2{{font-size:1.1rem;margin:6px 0}} a{{color:var(--accent)}} .warn{{color:#c0392b}}
 #lb{{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out;padding:12px}}
 #lb.open{{display:flex}} #lb img{{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}}
 @media(max-width:560px){{article{{flex-direction:column}}.thumb{{width:100%;height:auto;max-height:340px}}.thumb img{{height:auto}}}}
 </style></head><body><main>
 <header><h1>ALDI UK new items</h1><p>Updated {updated} · <a href="feed.xml">RSS feed</a></p>{warn}</header>
 {"".join(cards) or "<p>No ALDI posts yet.</p>"}
+{status}
 </main>
 <div id="lb" role="dialog" aria-label="Image viewer"><img alt=""></div>
 <script>
